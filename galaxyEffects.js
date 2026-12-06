@@ -1,22 +1,34 @@
 // (user 2026-12-06 "animating lightning and stuff throughout the storm zone ... a radiation like effect in the radiation zone ... the 3
-// zones would have different effects") GalaxyMap.html's animated layer: a transparent canvas over the map, redrawn on its own (the hex map
-// is never redrawn for an animation frame), each effect clipped to its own ring:
+// zones would have different effects") the galaxy map's animated layer (galaxy/index.html): a transparent canvas over the map, redrawn on its
+// own (the hex map is never redrawn for an animation frame), each effect clipped to its own zone's hex outline:
 //   storm zone      - lightning: many small, quick bolts all round the ring, each pointing any way, kinked and forked, with a flickering
 //                     flash around it (now and then a bigger strike);
 //   radiation zone  - a slow faint ring rolling outward now and then, and tiny sparkles struck where you are looking (sized on screen);
 //   core            - a galaxy's central bulge: a hot white-gold centre fading through amber, over three thousand tiny stars hardly
 //                     turning (the inner ones faster).
 // About 30 frames a second, a few dozen drawing calls each; requestAnimationFrame stops by itself while the tab is hidden. Effects are
-// skipped when the rings are too small on screen to read.
+// skipped when the rings are too small on screen to read. The lightning and the sparkles are sized in screen pixels and struck only in the
+// part of their zone that is in view, at a steady rate per screen pixel, so they look the same at any zoom.
+//
+// Units: "map units" are the map's drawing units (galaxyMap.js); `unit` in the drawing functions is one screen pixel in map units.
 
 const FRAME_MS = 33;
 const MIN_RING_PIXELS = 70;      // below this on-screen storm-ring radius the effects are not drawn
-const STORM_PIXELS_PER_BOLT = 380;
-const RADIATION_PIXELS_PER_SPARKLE = 140;   // one new sparkle a second for every this many screen pixels of radiation zone in view   // one new bolt a second for every this many screen pixels of storm zone in view
+const STORM_PIXELS_PER_BOLT = 380;          // one new bolt a second for every this many screen pixels of storm zone in view
+const RADIATION_PIXELS_PER_SPARKLE = 140;   // one new sparkle a second for every this many screen pixels of radiation zone in view
 
 /**
- * Start the effects. options: { canvas, getView () => ({ x, y, scale, pixelRatio }), centre: { x, y }, radii: { core, radiation,
- * storm } in map units, enabled }. Returns { setEnabled(on), resize(), redraw() }.
+ * Starts the effects. Options:
+ *   canvas       the transparent canvas over the map
+ *   getView      () => ({ x, y, scale, pixelRatio }): the map's current pan / zoom
+ *   centre       { x, y }: the galaxy's centre in map units
+ *   radii        { core, radiation, storm }: each zone's average outer radius in map units
+ *   edge         (name, theta) => radius: a zone's actual edge at an angle (else the average radius, a circle)
+ *   inset        how far the circular clip is pulled in (only without zonePaths)
+ *   zonePaths    { core, radiation, storm }: each zone's hex outline as a Path2D (clipped with 'evenodd')
+ *   zoneOfPoint  (x, y) => 'core' | 'radiation' | 'storm' | ...: the zone of the hex a point falls in
+ *   enabled      start on (true) or off
+ * Returns { setEnabled(on), resize(), redraw() } (redraw: paint now, e.g. after the view moved).
  */
 export function startEffects({ canvas, getView, centre, radii, edge = null, inset = 0, zonePaths = null, zoneOfPoint = null, enabled = true }) {
   // (user: zones "not a perfect circle") a zone's edge at an angle, in map units (a circle when the page gives none)
@@ -46,6 +58,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
       colour: random() < 0.55 ? 'rgb(255, 236, 190)' : random() < 0.6 ? 'rgb(255, 255, 245)' : 'rgb(255, 190, 120)' });
   }
 
+  /** Sizes the effects canvas to the window, in device pixels. */
   function resize() {
     const view = getView();
     canvas.width = Math.round(canvas.clientWidth * view.pixelRatio);
@@ -83,6 +96,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
     return { born: now, life: big ? 380 + random() * 300 : 160 + random() * 240, main, branches, centreAt: main[Math.floor(main.length / 2)],
       flicker: random() * 1000, big, reach: length };
   }
+  /** One jagged line: `steps` kinked steps from `from` roughly along `heading`, stopping if it would leave the storm zone. */
   function boltPath(from, heading, length, steps, inner, outer) {
     const points = [{ x: from.x, y: from.y }];
     const stepLength = length / steps;
@@ -114,6 +128,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
     return inside / 48;
   }
   let boltDebt = 0;
+  /** Strikes new bolts in the visible part of the storm zone (a steady number per screen pixel of it per second), then draws every live bolt with its flash. */
   function drawStorm(now, unit, box, elapsed) {
     // a lot of small strikes where you are looking: a steady number per second for each screen pixel of storm zone on screen
     const screenArea = ((box.right - box.left) * (box.bottom - box.top)) / (unit * unit) * shareOf(box, 'storm');
@@ -150,6 +165,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
 
   // ---------------------------------------------------------------- radiation: slow rings and tiny sparkles
   let sparkleDebt = 0;
+  /** Starts a slow ring now and then and new sparkles in the visible part of the radiation zone, then draws the rings and the sparkles. */
   function drawRadiation(now, unit, box, elapsed) {
     // (user: "the lightning effects amplify as I zoom in, but the radiation effects don't") tiny sparkles struck where you are looking,
     // a steady number per second for each screen pixel of radiation zone on screen (denser than the lightning), sized on screen
@@ -219,6 +235,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
   /** Clip to a zone: inside `outer`'s edge, outside `inner`'s (zone names), each pulled in by `inset` so nothing spills into a blank hex. */
   function clip(outer, inner) {
     if (zonePaths) { context.clip(zonePaths[outer], 'evenodd'); return; }   // the zone's hex outline (traced once by the page)
+    // a zone edge as a closed curve (only when the page gives no traced hex outlines), moved outward by `grow`
     const outline = (name, grow) => {
       for (let step = 0; step <= 240; step++) {
         const theta = (step / 240) * Math.PI * 2, radius = edgeAt(name, theta) + grow;
@@ -232,6 +249,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
     if (inner) outline(inner, inset);
     context.clip('evenodd');
   }
+  /** The animation loop: about 30 paints a second (requestAnimationFrame stops by itself while the tab is hidden). */
   function frame(now) {
     frameRequest = requestAnimationFrame(frame);
     if (now - last < FRAME_MS) return;
@@ -239,6 +257,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
     last = now;
     paint(now, elapsed);
   }
+  /** Clears the layer and, when on and the rings are big enough on screen, draws the three effects, each clipped to its zone. */
   function paint(now = performance.now(), elapsed = 0) {
     const view = getView();
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -252,6 +271,7 @@ export function startEffects({ canvas, getView, centre, radii, edge = null, inse
     context.save(); clip('radiation', 'core'); drawRadiation(now, unit, box, elapsed); context.restore();
     context.save(); clip('core', null); drawCore(now, unit); context.restore();
   }
+  /** Turns the effects on (starts the loop) or off (stops it and clears the layer). */
   function setEnabled(value) {
     on = Boolean(value);
     if (on && !frameRequest) frameRequest = requestAnimationFrame(frame);

@@ -10,10 +10,24 @@
 // (user: "I do not want to see 2 squares on a round map") the two maps are bent into their octants: a map's columns run round the ring
 // and its rows outward (row 1 toward the core, its last row RIM_INSET rows inside the rim), each hex warped with its corners
 // (bentPoint); the blank galaxy hexes under a map are left out. Hex order, neighbours and borders are the map's own.
+//
+// How this file is laid out (top to bottom):
+//   settings          sizes, zone shares, sector / octant names, the two maps, colours, the Proper Distance switch
+//   geometry          centreOf / key (the hex grid), zoneAt (which zone a point is in), the zone edges (edgeRows and its tables),
+//                     the void bands (voidCentre) and setUpLayout (where the maps, zones and voids go)
+//   the hexes         buildGalaxy and zoneShade (the galaxy's cells and their colours), the zones' hex outlines (traceZonePaths)
+//   the bent maps     shapeMap / bentPoint / unbent / placeMap (each map warped into its octant)
+//   view              resize / fit (the canvas and the zoom / pan state)
+//   drawing           the overview picture, the sky (nebula and stars), paintCells, draw, the rim / sector lines and the labels
+//   pointer           cellAt / galaxyHexAt / describe (the hover read-out) and the mouse / keyboard / button handlers
+//   start             loads the data and builds everything in order
+// Units: "map units" are the canvas drawing units (a hex is HEX_RADIUS = 27.5 of them from centre to corner); "rows" are hex steps
+// (one hex centre to the next, ROW_SPACING map units); a galaxy hex is 500 light-years at the Milky Way's 100,000 light-years across.
 import { startEffects } from './galaxyEffects.js';   // (user 2026-12-06) the animated storm / radiation / core layer
 // Self-contained (user: "put all those files in its own folder, so it can easily be copy/pasted so others can host it"): this folder holds
 // the page, its two scripts and data/ (alpha.json, omega.json, colors.json - written by the game's tools/galaxy/export_galaxy_map.mjs).
 let empireColours = {};
+/** An empire's territory colour (data/colors.json, the campaign maps' colours); grey for an empire it does not list. */
 const empireColor = (empire) => empireColours[empire] || '#8899aa';
 
 const HEX_RADIUS = 27.5;
@@ -48,10 +62,12 @@ const context = canvas.getContext('2d');
 const tip = document.getElementById('tip');
 const status = document.getElementById('status');
 
+/** The centre of galaxy hex (col, row) in map units: flat-top hexes, even columns half a row lower. */
 const centreOf = (col, row) => ({ x: MARGIN + (col - 1) * COL_SPACING, y: MARGIN + (row - 1) * ROW_SPACING + (col % 2 === 0 ? ROW_SPACING / 2 : 0) });
 const GALAXY_CENTRE = centreOf(CENTRE_COL, CENTRE_ROW);
 const WORLD_WIDTH = MARGIN * 2 + (COLUMNS - 1) * COL_SPACING;
 const WORLD_HEIGHT = MARGIN * 2 + ROWS * ROW_SPACING;
+/** One number for a (col, row) pair, used as a Map key for hexes. */
 const key = (col, row) => col * 1000 + row;
 
 /** The galaxy zone of a hex centre: core / radiation / storm / void / sector / outside, its distance (rows) and angle (degrees). */
@@ -84,7 +100,9 @@ function zoneAt(x, y) {
 }
 /** Deterministic 0..1 noise: per point (hash01) and smooth along a line (smoothNoise). */
 function hash01(x, y) { let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+/** Smooth 1-D noise 0..1: random values at whole numbers, eased between them (the voids' drift and width). */
 function smoothNoise(t) { const i = Math.floor(t), f = t - i, s = f * f * (3 - 2 * f); return hash01(i, 7) * (1 - s) + hash01(i + 1, 7) * s; }
+/** A seeded random number generator (0..1): the same seed gives the same sequence, so the sky and edges are the same every load. */
 function seededRandom(seed) { let state = seed >>> 0 || 1; return () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; }; }
 // (user: "jagged them up like +/- 5 hexes" -> +/- 3) each zone edge wanders in and out by up to
 // EDGE_WANDER hexes round the ring: a seeded sum of waves (2 to 18 round the circle), the same every load; the zones are filled hex by
@@ -99,9 +117,10 @@ const EDGE_WAVES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name, index)
   for (let step = 0; step < 720; step++) { const a = (step / 720) * Math.PI * 2; peak = Math.max(peak, Math.abs(waves.reduce((sum, wave) => sum + wave.amp * Math.sin(wave.k * a + wave.phase), 0))); }
   return [name, { waves, peak }];
 }));
-/** A zone's outer edge at angle theta (radians), in rows from the centre. The core's wander is scaled to its smaller size. */
+/** Each zone's edge as a table of radii round the circle (EDGE_STEPS samples); the core's wander is scaled to its smaller size. */
 const EDGE_STEPS = 2048;   // each edge is looked up from a table (the effects ask thousands of times a frame)
 let EDGE_TABLES = null;
+/** Fills EDGE_TABLES: each zone edge's radius sampled EDGE_STEPS times round the circle (called once the zones' sizes are known). */
 function buildEdgeTables() { EDGE_TABLES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name) => {
   const { waves, peak } = EDGE_WAVES[name];
   const wander = name === 'core' ? EDGE_WANDER * 0.6 : EDGE_WANDER;
@@ -112,6 +131,7 @@ function buildEdgeTables() { EDGE_TABLES = Object.fromEntries(Object.keys(EDGE_S
   }
   return [name, table];
 })); }
+/** A zone's outer edge at angle theta (radians), in rows from the centre: looked up in its table, interpolated between samples. */
 function edgeRows(name, theta) {
   const table = EDGE_TABLES[name];
   let position = (theta / (Math.PI * 2)) * EDGE_STEPS;
@@ -129,6 +149,7 @@ function voidCentre(band, distance) {
 /** The 8 void bands (setUpLayout): the one between Alpha and Omega fills the gap between the two maps exactly (no blank hex on Alpha's
  * east side); the others follow their octant line with a seeded shift. */
 let voidBands = [];
+/** Radians to degrees. */
 const degrees = (radians) => (radians * 180) / Math.PI;
 /**
  * (user: "the alpha map should have like 6 hexes on its left side before void, but none on its right side") the maps' angles and the
@@ -143,6 +164,10 @@ const LIGHT_YEARS_PER_HEX = 500;
 const EARTH_HEX = '2908';                 // Sol, the Federation capital, on the F&E map
 const EARTH_ROWS = 26700 / LIGHT_YEARS_PER_HEX;
 const ZONE_CLEARANCE = 2.5;
+/**
+ * Works out where everything goes once both maps are loaded and shaped: (Proper Distance) moves the maps in and shrinks the zones, builds
+ * the zone edge tables, sets Alpha's and Omega's angles so the void between them fills the gap exactly, and makes the 8 void bands.
+ */
 function setUpLayout() {
   const [alpha, omega] = MAPS;
   if (PROPER_DISTANCE) {
@@ -157,6 +182,7 @@ function setUpLayout() {
     EDGE_SHARES.core = CORE * scale; EDGE_SHARES.radiation = RADIATION * scale; EDGE_SHARES.storm = STORM * scale;
   }
   buildEdgeTables();
+  // half a bent map's width, as an angle in degrees (measured on its middle row)
   const halfWidth = (map) => degrees(map.uMax / 2 / map.middle);
   alpha.centreAngle = OCTANT_START + degrees(GAP_BAND / 2 / alpha.middle) + halfWidth(alpha);
   omega.centreAngle = OCTANT_START - degrees(GAP_BAND / 2 / omega.middle) - halfWidth(omega);
@@ -171,11 +197,14 @@ function setUpLayout() {
     voidBands.push({ index, base, shift: (hash01(index, 3) - 0.5) * 6 });   // a few hexes off the octant line
   }
 }
+/** The name of the 15-degree sector an angle (degrees) falls in. */
 const sectorOf = (angle) => SECTORS[Math.floor((((angle - OCTANT_START) % 360) + 360) % 360 / 15)];
+/** The name of the 45-degree octant an angle (degrees) falls in. */
 const octantOf = (angle) => OCTANT_NAMES[Math.floor((((angle - OCTANT_START) % 360) + 360) % 360 / 45)];
 
 // ------------------------------------------------------------------ the hexes
 const cells = new Map();   // key -> { col, row, x, y, zone, distance, angle, map?, local?, owner?, fill }
+/** Makes a cell for every galaxy hex inside the rim: its zone, its fill colour (zoneShade; voids black) and its distance / angle. */
 function buildGalaxy() {
   for (let col = 1; col <= COLUMNS; col++) {
     for (let row = 1; row <= ROWS; row++) {
@@ -196,9 +225,11 @@ function buildGalaxy() {
  * out over the open space. Returns { fill, alpha }.
  */
 const BLEND = 3;
+/** A galaxy hex's fill { fill, alpha }: its zone's colour, mixed toward the next zone's within BLEND hexes of an edge (see above). */
 function zoneShade(where) {
   const theta = (where.angle * Math.PI) / 180, distance = where.distance;
   const edges = { core: edgeRows('core', theta), radiation: edgeRows('radiation', theta), storm: edgeRows('storm', theta) };
+  // how much of the colour across `edge` this hex takes: 0.5 right at the edge, 0 at BLEND hexes or more
   const towards = (edge) => Math.max(0, 0.5 - Math.abs(distance - edge) / (2 * BLEND));   // 0.5 at the edge, 0 at BLEND away
   if (where.zone === 'core') return { fill: mixColour(ZONE_FILL.core, ZONE_FILL.radiation, towards(edges.core)), alpha: 1 };
   if (where.zone === 'radiation') {
@@ -217,11 +248,13 @@ function zoneShade(where) {
 // ------------------------------------------------------------------ the zones' hex outlines (user: "have the zones / transitions lock to hexes")
 /** The zone of the galaxy hex containing a map point (core / radiation / storm / ...), so the effects stop exactly at hex edges. */
 const hexZoneCache = new Map();
+/** The zone of galaxy hex (col, row), cached (the effects ask for the same hexes over and over). */
 function hexZone(col, row) {
   const cellKey = key(col, row);
   if (!hexZoneCache.has(cellKey)) { const centre = centreOf(col, row); hexZoneCache.set(cellKey, zoneAt(centre.x, centre.y).zone); }
   return hexZoneCache.get(cellKey);
 }
+/** The zone of the hex a map point falls in. */
 function zoneOfPoint(x, y) { const grid = galaxyHexAt(x, y); return hexZone(grid.col, grid.row); }
 /**
  * Each zone's outline along its hexes' edges, traced once: every hex edge between a zone hex and a hex of another zone, chained into
@@ -230,7 +263,9 @@ function zoneOfPoint(x, y) { const grid = galaxyHexAt(x, y); return hexZone(grid
  */
 function traceZonePaths() {
   const paths = {};
+  // corner `index` (0 = east, then clockwise) of the hex centred on (x, y)
   const corner = (x, y, index) => ({ x: x + Math.cos((Math.PI / 3) * index) * HEX_RADIUS, y: y + Math.sin((Math.PI / 3) * index) * HEX_RADIUS });
+  // a text key for a point (to a tenth of a unit), so the ends of neighbouring edges match up
   const pointKey = (point) => `${Math.round(point.x * 10)},${Math.round(point.y * 10)}`;
   const reach = Math.ceil((GALAXY_RADIUS * EDGE_SHARES.storm + EDGE_WANDER + 2) / SQRT3_HALF);
   for (const name of ['core', 'radiation', 'storm']) {
@@ -271,8 +306,10 @@ function traceZonePaths() {
   }
   return paths;
 }
+/** Mixes two '#rrggbb' colours: share 0 = `from`, 1 = `to`. */
 function mixColour(from, to, share) {
   const a = parseInt(from.slice(1), 16), b = parseInt(to.slice(1), 16);
+  // one colour channel (red, green or blue, by bit shift) mixed
   const channel = (shift) => Math.round(((a >> shift) & 255) * (1 - share) + ((b >> shift) & 255) * share);
   return `#${[16, 8, 0].map((shift) => channel(shift).toString(16).padStart(2, '0')).join('')}`;
 }
@@ -281,6 +318,7 @@ const SQRT3_HALF = Math.sqrt(3) / 2;
 const CORNER_SHARE = 1 / Math.sqrt(3);    // a hex corner from its centre, in rows
 /** A map's local position in rows: u east, v south (flat-top, even columns half a row lower). */
 const localOf = (col, row) => ({ u: (col - 1) * SQRT3_HALF, v: row - 1 + (col % 2 === 0 ? 0.5 : 0) });
+/** A map's size in rows (uMax wide, vMax deep), its rim row and its middle row's radius, from its hexes (before setUpLayout). */
 function shapeMap(map, hexes) {
   const columns = Math.max(...hexes.map((hex) => hex.col)), rows = Math.max(...hexes.map((hex) => hex.row));
   map.uMax = (columns - 1) * SQRT3_HALF;
@@ -303,6 +341,10 @@ function unbent(map, x, y) {
   while (delta < -Math.PI) delta += Math.PI * 2;
   return { u: map.uMax / 2 - delta * map.middle, v: map.vMax - (map.rim - Math.hypot(dx, dy)) };
 }
+/**
+ * Makes the map's cells: each hex bent into the galaxy (centre and six corners, bentPoint), with its owner, province and fill colour;
+ * removes the blank galaxy hexes underneath; records the map's bounds (for the Alpha / Omega buttons). Returns the number of hexes.
+ */
 function placeMap(map, hexes) {
   map.byLocal = new Map();
   map.cells = [];
@@ -340,6 +382,7 @@ const allCells = () => [...cells.values(), ...MAPS.flatMap((map) => map.cells ||
 // ------------------------------------------------------------------ view (map point (x, y) -> canvas pixel offset + x * scale)
 const view = { x: 0, y: 0, scale: 0.05 };
 let pixelRatio = 1;
+/** Sizes the canvases to the window (in device pixels) and redraws. */
 function resize() {
   pixelRatio = window.devicePixelRatio || 1;
   canvas.width = Math.round(canvas.clientWidth * pixelRatio);
@@ -348,6 +391,7 @@ function resize() {
   draw();
 }
 let effects = null;
+/** Zooms and centres the view on `bounds` (map units), leaving `padding` screen pixels round it. */
 function fit(bounds, padding = 40) {
   hover = null; tip.style.display = 'none';
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -356,17 +400,21 @@ function fit(bounds, padding = 40) {
   view.y = height / 2 - ((bounds.minY + bounds.maxY) / 2) * view.scale;
   draw();
 }
+/** The whole galaxy plus a little margin (for the sector names outside the rim). */
 const galaxyBounds = () => { const reach = (GALAXY_RADIUS + 5) * ROW_SPACING; return { minX: GALAXY_CENTRE.x - reach, maxX: GALAXY_CENTRE.x + reach, minY: GALAXY_CENTRE.y - reach, maxY: GALAXY_CENTRE.y + reach }; };
 
 // ------------------------------------------------------------------ drawing
 const HEX_PATH = (() => { const points = []; for (let index = 0; index < 6; index++) { const angle = (Math.PI / 3) * index; points.push([Math.cos(angle) * HEX_RADIUS, Math.sin(angle) * HEX_RADIUS]); } return points; })();
+/** Adds a cell's outline to the current path: its own warped corners for a map hex, else a regular hex (scaled by `shrink`). */
 function cellPath(target, cell, shrink = 1) {
   if (!cell.poly) { hexPath(target, cell.x, cell.y, shrink); return; }
+  // a corner pulled toward (or pushed away from) the centre by `shrink`
   const at = (point) => [cell.x + (point.x - cell.x) * shrink, cell.y + (point.y - cell.y) * shrink];
   target.moveTo(...at(cell.poly[0]));
   for (let index = 1; index < 6; index++) target.lineTo(...at(cell.poly[index]));
   target.closePath();
 }
+/** Adds a regular galaxy hex centred on (x, y) to the current path (scaled by `shrink`). */
 function hexPath(target, x, y, shrink = 1) {
   target.moveTo(x + HEX_PATH[0][0] * shrink, y + HEX_PATH[0][1] * shrink);
   for (let index = 1; index < 6; index++) target.lineTo(x + HEX_PATH[index][0] * shrink, y + HEX_PATH[index][1] * shrink);
@@ -376,6 +424,7 @@ function hexPath(target, x, y, shrink = 1) {
 // a picture of the whole galaxy for the zoomed-out view (drawn once)
 let overview = null;
 const OVERVIEW_SCALE = 0.16;
+/** Draws the whole galaxy once into an off-screen picture, used instead of the hexes when they are too small to see (zoomed out). */
 function buildOverview() {
   overview = document.createElement('canvas');
   overview.width = Math.ceil(SKY_REACH * 2 * OVERVIEW_SCALE);
@@ -431,12 +480,16 @@ function buildSky() {
       alpha: 0.2 + brightness * 0.8, tint: STAR_TINTS[Math.floor(random() * 4)], flare: brightness > 0.55 });
   }
 }
+/** 0 below edge0, 1 above edge1, an eased curve between (smoothstep). */
 function smooth(edge0, edge1, value) { const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0))); return t * t * (3 - 2 * t); }
+/** Layered 2-D value noise (seeded), for the nebula: returns (x, y, octaves) => 0..1. */
 function fractalNoise(seed) {
   const random = seededRandom(seed);
   const size = 256, lattice = new Float32Array(size * size);
   for (let index = 0; index < lattice.length; index++) lattice[index] = random();
+  // the random value at a lattice point (the lattice repeats every 256)
   const at = (ix, iy) => lattice[(iy & 255) * size + (ix & 255)];
+  // one layer: the four surrounding lattice values, eased together
   const noise = (x, y) => {
     const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
     const top = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * sx, bottom = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * sx;
@@ -466,6 +519,10 @@ function paintBackground(target, scale, box) {
   target.globalAlpha = 1;
 }
 
+/**
+ * Draws cells: their fills (map hexes as a translucent territory wash, zone hexes with their blend alpha), the grid lines of blank and map
+ * hexes (not of voids or zones), and the empire borders inside the two maps.
+ */
 function paintCells(target, list, scale) {
   // blank hexes: the grid only; the rest filled (maps as a territory wash, the galactic zones a darker tint)
   const outline = scale * HEX_RADIUS >= 3;
@@ -511,6 +568,10 @@ function neighbour(cell, edge) {
   return (cell.map ? cell.map.byLocal : cells).get(key(col + dc, row + dr)) || null;
 }
 
+/**
+ * Redraws the map: zoomed out, the cached overview picture; otherwise the sky and only the cells in view. Then the rim and sector lines,
+ * the labels and the hover outline; the effects layer is told to follow the view.
+ */
 function draw() {
   if (!cells.size) return;
   context.setTransform(1, 0, 0, 1, 0, 0);
@@ -538,7 +599,9 @@ function draw() {
   effects?.redraw();   // the animated layer follows the view at once (not on its next frame)
 }
 
+/** The rim circle and the sector lines (from the storm zone's edge to the rim; none on the octant lines, where the voids are). */
 function drawRingLines() {
+  // a share of the galaxy's radius, in map units
   const radius = (share) => GALAXY_RADIUS * share * ROW_SPACING;
   context.lineWidth = 1.5 / view.scale;
   context.strokeStyle = 'rgba(160, 190, 235, 0.35)';
@@ -555,6 +618,7 @@ function drawRingLines() {
   }
 }
 
+/** Draws centred text at (x, y) in map units, rotated by `angle` radians, with optional weight and letter spacing. */
 function text(label, x, y, size, colour, { angle = 0, weight = 700, spacing = 0.08 } = {}) {
   context.save();
   context.translate(x, y); context.rotate(angle);
@@ -565,11 +629,14 @@ function text(label, x, y, size, colour, { angle = 0, weight = 700, spacing = 0.
   context.fillText(label, 0, 0);
   context.restore();
 }
-/** Text along the ring (tangential), never upside down; text along a radius (the void bands), read from the rim inward. */
+/** (tangent) text along the ring - sector names, map titles - turned so it never reads upside down. */
 const tangent = (theta) => theta + Math.PI / 2 - (Math.sin(theta) > 0.001 ? Math.PI : 0);
+// (radial) text along a radius - the void bands - turned so it never reads upside down
 const radial = (theta) => theta + (Math.cos(theta) < -0.001 ? Math.PI : 0);
+/** The zone names, Earth's marker, the sector and region names round the rim, VOID on each void band and the two maps' titles. */
 function drawLabels() {
   const unit = ROW_SPACING;
+  // the map point `distance` rows from the centre at `angle` degrees (and that angle in radians)
   const at = (distance, angle) => {
     const theta = (angle * Math.PI) / 180;
     return { x: GALAXY_CENTRE.x + Math.cos(theta) * distance * unit, y: GALAXY_CENTRE.y + Math.sin(theta) * distance * unit, theta };
@@ -609,6 +676,10 @@ function drawLabels() {
 
 // ------------------------------------------------------------------ pointer: hover, pan, zoom
 let hover = null, drag = null;
+/**
+ * The cell under the pointer: a bent map hex first (the pointer turned into the map's own coordinates, unbent), else a galaxy hex; a hex
+ * in the core / radiation / storm zones is made on the spot for the read-out. Null outside the galaxy.
+ */
 function cellAt(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
   const x = (clientX - rect.left - view.x) / view.scale, y = (clientY - rect.top - view.y) / view.scale;
@@ -669,7 +740,9 @@ function galaxyHexAt(x, y) {
   }
   return best;
 }
+/** Makes text safe to put into HTML. */
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[character]));
+/** The hover read-out for a cell (HTML): galaxy x / y and distance, the map hex / owner / province or the zone, Earth, the octant and sector. */
 function describe(cell) {
   const grid = cell.map ? galaxyHexAt(cell.x, cell.y) : cell;
   const lines = [`<span class="xy">x ${grid.col}, y ${grid.row}</span> <span class="dim">· ${Math.round(cell.distance)} hexes (${(Math.round(cell.distance * LIGHT_YEARS_PER_HEX / 100) * 100).toLocaleString()} ly) from the core</span>`];
@@ -688,8 +761,10 @@ function describe(cell) {
   }
   return lines.join('<br>');
 }
+// dragging pans the view (the pointer is captured so a drag can leave the canvas)
 canvas.addEventListener('pointerdown', (event) => { drag = { x: event.clientX, y: event.clientY, viewX: view.x, viewY: view.y }; canvas.setPointerCapture(event.pointerId); canvas.classList.add('dragging'); });
 canvas.addEventListener('pointerup', (event) => { drag = null; canvas.releasePointerCapture?.(event.pointerId); canvas.classList.remove('dragging'); });
+// moving: pans while dragging, else outlines the hex under the pointer and shows its read-out next to it (kept on screen)
 canvas.addEventListener('pointermove', (event) => {
   if (drag) { view.x = drag.viewX + event.clientX - drag.x; view.y = drag.viewY + event.clientY - drag.y; tip.style.display = 'none'; draw(); return; }
   const cell = cellAt(event.clientX, event.clientY);
@@ -701,7 +776,9 @@ canvas.addEventListener('pointermove', (event) => {
   tip.style.left = `${Math.min(event.clientX + 16, window.innerWidth - width - 6)}px`;
   tip.style.top = `${Math.min(event.clientY + 16, window.innerHeight - height - 6)}px`;
 });
+// leaving the canvas hides the read-out
 canvas.addEventListener('pointerleave', () => { hover = null; tip.style.display = 'none'; draw(); });
+// the wheel zooms about the pointer (the point under it stays put), between the whole sky and 3x
 canvas.addEventListener('wheel', (event) => {
   event.preventDefault();
   const rect = canvas.getBoundingClientRect();
@@ -714,6 +791,7 @@ canvas.addEventListener('wheel', (event) => {
   view.scale = next;
   draw();
 }, { passive: false });
+// Home: the whole galaxy; resizing the window resizes the canvases; the top bar's buttons
 window.addEventListener('keydown', (event) => { if (event.key === 'Home') fit(galaxyBounds()); });
 window.addEventListener('resize', resize);
 document.getElementById('fitAll').onclick = () => fit(galaxyBounds());
