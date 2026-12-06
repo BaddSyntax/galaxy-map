@@ -14,6 +14,8 @@
   #bar b { color: #ffd27a; letter-spacing: 0.06em; margin-right: 6px; }
   #bar button { background: #0e1c34; color: #c9d6ea; border: 1px solid #2d5487; border-radius: 4px; padding: 3px 9px; font: inherit; cursor: pointer; }
   #bar button:hover { background: #17305a; }
+  @media (max-width: 980px) { #bar .hint { display: none; } }
+  #bar .check { display: flex; align-items: center; gap: 4px; cursor: pointer; margin-left: 4px; }
   #bar .hint { color: #7d93b4; font-size: 0.85em; margin-left: 6px; }
   #tip { position: fixed; pointer-events: none; background: rgba(6, 12, 24, 0.92); border: 1px solid #2d5487; border-radius: 5px; padding: 5px 9px; font-size: 13px; line-height: 1.35; display: none; z-index: 3; white-space: nowrap; }
   #tip .xy { color: #ffd27a; font-weight: 700; }
@@ -30,6 +32,7 @@
   <button id="fitAlpha" title="Alpha Octant, Y168">Alpha</button>
   <button id="fitOmega" title="Omega Octant, Y162">Omega</button>
   <button id="effects" title="Lightning in the storm zone, radiation pulses, the core's glow (on / off)">Effects</button>
+  <label class="check" title="Earth at its real distance from the core (about 26,700 light-years; 500 light-years a hex, the galaxy 100,000 light-years across): both maps move in toward the core and the core, radiation and storm zones shrink to fit"><input type="checkbox" id="proper"> Proper Distance</label>
   <span class="hint">drag to pan · wheel to zoom · hover a hex for its x / y</span>
 </div>
 <div id="tip"></div>

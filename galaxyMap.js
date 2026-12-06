@@ -90,7 +90,7 @@ function seededRandom(seed) { let state = seed >>> 0 || 1; return () => { state 
 // EDGE_WANDER hexes round the ring: a seeded sum of waves (2 to 18 round the circle), the same every load; the zones are filled hex by
 // hex, so the edge steps along the grid
 const EDGE_WANDER = 3;
-const EDGE_SHARES = { core: CORE, radiation: RADIATION, storm: STORM };
+const EDGE_SHARES = { core: CORE, radiation: RADIATION, storm: STORM };   // the zones' sizes (setUpLayout scales them for Proper Distance)
 const EDGE_WAVES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name, index) => {
   const random = seededRandom(9100 + index * 77);
   const waves = [];
@@ -101,7 +101,8 @@ const EDGE_WAVES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name, index)
 }));
 /** A zone's outer edge at angle theta (radians), in rows from the centre. The core's wander is scaled to its smaller size. */
 const EDGE_STEPS = 2048;   // each edge is looked up from a table (the effects ask thousands of times a frame)
-const EDGE_TABLES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name) => {
+let EDGE_TABLES = null;
+function buildEdgeTables() { EDGE_TABLES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name) => {
   const { waves, peak } = EDGE_WAVES[name];
   const wander = name === 'core' ? EDGE_WANDER * 0.6 : EDGE_WANDER;
   const table = new Float32Array(EDGE_STEPS + 1);
@@ -110,7 +111,7 @@ const EDGE_TABLES = Object.fromEntries(Object.keys(EDGE_SHARES).map((name) => {
     table[step] = GALAXY_RADIUS * EDGE_SHARES[name] + (wander * waves.reduce((sum, wave) => sum + wave.amp * Math.sin(wave.k * theta + wave.phase), 0)) / peak;
   }
   return [name, table];
-}));
+})); }
 function edgeRows(name, theta) {
   const table = EDGE_TABLES[name];
   let position = (theta / (Math.PI * 2)) * EDGE_STEPS;
@@ -135,8 +136,27 @@ const degrees = (radians) => (radians * 180) / Math.PI;
  * line, the band between them is void; the next band west of Alpha has its edge ALPHA_WEST_OPEN hexes from Alpha's west edge.
  */
 const GAP_BAND = 6.8, ALPHA_WEST_OPEN = 6;
+// Proper Distance (?layout=proper): Earth 26,700 light-years from the core at 500 light-years a hex (this galaxy = a Milky Way 100,000
+// light-years across)
+const PROPER_DISTANCE = new URLSearchParams(location.search).get('layout') === 'proper';
+const LIGHT_YEARS_PER_HEX = 500;
+const EARTH_HEX = '2908';                 // Sol, the Federation capital, on the F&E map
+const EARTH_ROWS = 26700 / LIGHT_YEARS_PER_HEX;
+const ZONE_CLEARANCE = 2.5;
 function setUpLayout() {
   const [alpha, omega] = MAPS;
+  if (PROPER_DISTANCE) {
+    // (user: "an alternate version ... that has Earth at the right place, and maybe just scale back the radiation/storm/core zones so it
+    // fits") both maps move in together (their galactic-barrier edges level) until Earth (Alpha hex EARTH_HEX) is EARTH_ROWS from the
+    // core; the core, radiation and storm zones shrink in proportion so the storm zone ends ZONE_CLEARANCE hexes inside the nearer map
+    const earth = localOf(Number(EARTH_HEX.slice(0, 2)), Number(EARTH_HEX.slice(2)));
+    const shift = alpha.rim - (alpha.vMax - earth.v) - EARTH_ROWS;
+    for (const map of MAPS) { map.rim -= shift; map.middle -= shift; }
+    const innermost = Math.min(...MAPS.map((map) => map.rim - map.vMax));
+    const scale = (innermost - ZONE_CLEARANCE) / (GALAXY_RADIUS * STORM);
+    EDGE_SHARES.core = CORE * scale; EDGE_SHARES.radiation = RADIATION * scale; EDGE_SHARES.storm = STORM * scale;
+  }
+  buildEdgeTables();
   const halfWidth = (map) => degrees(map.uMax / 2 / map.middle);
   alpha.centreAngle = OCTANT_START + degrees(GAP_BAND / 2 / alpha.middle) + halfWidth(alpha);
   omega.centreAngle = OCTANT_START - degrees(GAP_BAND / 2 / omega.middle) - halfWidth(omega);
@@ -212,7 +232,7 @@ function traceZonePaths() {
   const paths = {};
   const corner = (x, y, index) => ({ x: x + Math.cos((Math.PI / 3) * index) * HEX_RADIUS, y: y + Math.sin((Math.PI / 3) * index) * HEX_RADIUS });
   const pointKey = (point) => `${Math.round(point.x * 10)},${Math.round(point.y * 10)}`;
-  const reach = Math.ceil((GALAXY_RADIUS * STORM + EDGE_WANDER + 2) / SQRT3_HALF);
+  const reach = Math.ceil((GALAXY_RADIUS * EDGE_SHARES.storm + EDGE_WANDER + 2) / SQRT3_HALF);
   for (const name of ['core', 'radiation', 'storm']) {
     const segments = new Map();   // start point key -> [segment]
     for (let col = CENTRE_COL - reach; col <= CENTRE_COL + reach; col++) {
@@ -554,9 +574,17 @@ function drawLabels() {
     const theta = (angle * Math.PI) / 180;
     return { x: GALAXY_CENTRE.x + Math.cos(theta) * distance * unit, y: GALAXY_CENTRE.y + Math.sin(theta) * distance * unit, theta };
   };
-  text('CORE', GALAXY_CENTRE.x, GALAXY_CENTRE.y + GALAXY_RADIUS * CORE * unit * 0.62, unit * 3.2, 'rgba(255, 230, 190, 0.8)');
-  text('RADIATION ZONE', GALAXY_CENTRE.x, GALAXY_CENTRE.y - GALAXY_RADIUS * (CORE + RADIATION) / 2 * unit, unit * 4.5, 'rgba(255, 170, 240, 0.6)');
-  text('STORM ZONE', GALAXY_CENTRE.x, GALAXY_CENTRE.y - GALAXY_RADIUS * (RADIATION + STORM) / 2 * unit, unit * 4, 'rgba(255, 200, 140, 0.65)');
+  const shares = EDGE_SHARES, small = PROPER_DISTANCE ? 0.6 : 1;
+  text('CORE', GALAXY_CENTRE.x, GALAXY_CENTRE.y + GALAXY_RADIUS * shares.core * unit * 0.62, unit * 3.2 * small, 'rgba(255, 230, 190, 0.8)');
+  text('RADIATION ZONE', GALAXY_CENTRE.x, GALAXY_CENTRE.y - GALAXY_RADIUS * (shares.core + shares.radiation) / 2 * unit, unit * 4.5 * small, 'rgba(255, 170, 240, 0.6)');
+  text('STORM ZONE', GALAXY_CENTRE.x, GALAXY_CENTRE.y - GALAXY_RADIUS * (shares.radiation + shares.storm) / 2 * unit, unit * 4 * small, 'rgba(255, 200, 140, 0.65)');
+  // Earth (Sol, the Federation capital): a small ring and its name, in both layouts
+  const earth = MAPS[0].byLocal?.get(key(Number(EARTH_HEX.slice(0, 2)), Number(EARTH_HEX.slice(2))));
+  if (earth) {
+    context.beginPath(); context.arc(earth.x, earth.y, HEX_RADIUS * 1.6, 0, Math.PI * 2);
+    context.lineWidth = Math.max(2 / view.scale, 4); context.strokeStyle = 'rgba(140, 220, 255, 0.9)'; context.stroke();
+    text('EARTH', earth.x, earth.y - HEX_RADIUS * 2.6, Math.max(unit * 1.1, 13 / view.scale), 'rgba(170, 230, 255, 0.95)');
+  }
   // the Greek sector names just inside the rim, upright toward the centre; the diagram's regions under them
   SECTORS.forEach((name, index) => {
     const angle = OCTANT_START + 15 * index + 7.5;
@@ -644,7 +672,8 @@ function galaxyHexAt(x, y) {
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"]/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[character]));
 function describe(cell) {
   const grid = cell.map ? galaxyHexAt(cell.x, cell.y) : cell;
-  const lines = [`<span class="xy">x ${grid.col}, y ${grid.row}</span> <span class="dim">· ${Math.round(cell.distance)} hexes from the core</span>`];
+  const lines = [`<span class="xy">x ${grid.col}, y ${grid.row}</span> <span class="dim">· ${Math.round(cell.distance)} hexes (${(Math.round(cell.distance * LIGHT_YEARS_PER_HEX / 100) * 100).toLocaleString()} ly) from the core</span>`];
+  if (cell.map === MAPS[0] && cell.local === EARTH_HEX) lines.push('<b>Earth</b> (Sol)');
   if (cell.map) {
     lines.push(`${escapeHtml(cell.map.label)} (${cell.map.year}) hex <b>${escapeHtml(cell.local)}</b>`);
     const who = cell.mapZone || (cell.owner ? cell.owner : cell.neutral ? 'Neutral Zone' : 'unclaimed');
@@ -688,6 +717,16 @@ canvas.addEventListener('wheel', (event) => {
 window.addEventListener('keydown', (event) => { if (event.key === 'Home') fit(galaxyBounds()); });
 window.addEventListener('resize', resize);
 document.getElementById('fitAll').onclick = () => fit(galaxyBounds());
+// Proper Distance: the page reloads with ?layout=proper (the layout is worked out once at load; the address can be shared)
+const properBox = document.getElementById('proper');
+if (properBox) {
+  properBox.checked = PROPER_DISTANCE;
+  properBox.onchange = () => {
+    const parameters = new URLSearchParams(location.search);
+    if (properBox.checked) parameters.set('layout', 'proper'); else parameters.delete('layout');
+    location.search = parameters.toString();
+  };
+}
 document.getElementById('fitAlpha').onclick = () => MAPS[0].bounds && fit(MAPS[0].bounds);
 document.getElementById('fitOmega').onclick = () => MAPS[1].bounds && fit(MAPS[1].bounds);
 
@@ -711,7 +750,7 @@ async function start() {
     const effectsButton = document.getElementById('effects');
     const effectsOn = localStorage.getItem('galaxyMap.effects') !== 'off';
     effects = startEffects({ canvas: document.getElementById('fx'), getView: () => ({ ...view, pixelRatio }), centre: GALAXY_CENTRE, enabled: effectsOn,
-      radii: { core: GALAXY_RADIUS * CORE * ROW_SPACING, radiation: GALAXY_RADIUS * RADIATION * ROW_SPACING, storm: GALAXY_RADIUS * STORM * ROW_SPACING },
+      radii: { core: GALAXY_RADIUS * EDGE_SHARES.core * ROW_SPACING, radiation: GALAXY_RADIUS * EDGE_SHARES.radiation * ROW_SPACING, storm: GALAXY_RADIUS * EDGE_SHARES.storm * ROW_SPACING },
       edge: (name, theta) => edgeRows(name, theta) * ROW_SPACING, zonePaths: traceZonePaths(), zoneOfPoint: zoneOfPoint });
     effectsButton.classList.toggle('on', effectsOn);
     effectsButton.onclick = () => {
@@ -722,7 +761,7 @@ async function start() {
     };
     resize();
     fit(galaxyBounds());
-    status.textContent = `${allCells().length.toLocaleString()} hexes · ${counts.join(' · ')} · hexes half the campaign maps' size`;
+    status.textContent = `${PROPER_DISTANCE ? `Proper Distance: Earth ${EARTH_ROWS.toFixed(0)} hexes (26,700 ly) from the core · ` : ''}${allCells().length.toLocaleString()} hexes · ${counts.join(' · ')} · hexes half the campaign maps' size`;
   } catch (error) {
     status.textContent = `The galaxy map could not be built: ${error.message}`;
     console.error('Galaxy map:', error);

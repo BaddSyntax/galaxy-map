@@ -30,6 +30,7 @@ then open http://localhost:8000/.
 
 - Drag to pan, mouse wheel to zoom; **Whole galaxy** (or Home), **Alpha** and **Omega** jump to those views
 - **Effects** turns the animation on or off (remembered by the browser)
+- **Proper Distance** puts Earth at its real distance from the core (about 26,700 light-years, at 500 light-years a hex for a galaxy 100,000 light-years across): both maps move in toward the core and the core, radiation and storm zones shrink to fit. It reloads the page with `?layout=proper`, so that view can be linked directly.
 
 ## Notes
 
